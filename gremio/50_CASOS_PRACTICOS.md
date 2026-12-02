@@ -91,6 +91,7 @@ El método del DAO va **dentro de la clase del DAO**, debajo de otro método (po
 | 48 | Lista de clases distintas | varios | AventureroDAO |
 | 49 | Número de aventureros por clase | varios | AventureroDAO |
 | 50 | Retirar a un aventurero (transacción) | sí/no | AventureroDAO |
+| Extra | Añadir una tabla nueva (OBJETO) + añadir una columna | – | ConexionBD, modelo, DAO y Main |
 
 ---
 
@@ -1913,6 +1914,419 @@ Otras transacciones que te pueden pedir con este mismo esquema:
 
 - **Pasar las misiones de un aventurero a otro y borrar el primero**: `UPDATE mision SET aventurero_id = ? WHERE aventurero_id = ?` + `DELETE FROM aventurero WHERE id = ?`.
 - **Completar una misión y dar tantos niveles como su dificultad**: en `completar()`, leer también `dificultad` en el SELECT y usar `UPDATE aventurero SET nivel = nivel + ? WHERE id = ?`.
+
+---
+
+## EXTRA – Añadir una tabla nueva
+
+Enunciado típico: *"El gremio quiere guardar el inventario de cada aventurero. Cree la tabla OBJETO (id, nombre, valor, aventurero_id). Si se elimina un aventurero, sus objetos se eliminan también. Añada opciones para registrar un objeto, ver los objetos de un aventurero, eliminar un objeto y ver el inventario completo con el nombre del dueño."*
+
+Aquí **sí** se tocan más archivos:
+
+| Archivo | Qué se hace |
+|---|---|
+| `sql/gremio.sql` (DBeaver) | Probar el `CREATE TABLE` antes |
+| `ConexionBD.java` | Constante con el `CREATE TABLE` + una línea en `crearTablas()` |
+| `Objeto.java` | **Archivo nuevo**: copia de `Mision.java` |
+| `ObjetoDAO.java` | **Archivo nuevo**: copia de `MisionDAO.java` |
+| `Main.java` | Atributo `objetoDAO`, crearlo en `main()`, menú, switch y métodos |
+
+| OBJETO | Tipo | Descripción |
+|---|---|---|
+| id | SERIAL | Identificador único |
+| nombre | VARCHAR(100) | Nombre del objeto |
+| valor | INT | Monedas de oro, por defecto 0 |
+| aventurero_id | INT | Apunta a AVENTURERO(id), ON DELETE CASCADE |
+
+### Paso 1 – Probar el SQL en DBeaver
+
+```sql
+CREATE TABLE IF NOT EXISTS objeto (
+    id             SERIAL PRIMARY KEY,
+    nombre         VARCHAR(100) NOT NULL,
+    valor          INT DEFAULT 0 CHECK (valor >= 0),
+    aventurero_id  INT NOT NULL,
+    FOREIGN KEY (aventurero_id) REFERENCES aventurero (id) ON DELETE CASCADE
+);
+
+INSERT INTO objeto (nombre, valor, aventurero_id) VALUES
+    ('Espada larga', 50, 1),
+    ('Báculo de roble', 80, 2),
+    ('Poción de vida', 10, 2);
+
+SELECT * FROM objeto;
+```
+
+Las tres opciones de `ON DELETE` que te pueden pedir:
+
+| Opción | Qué pasa con los objetos al borrar al aventurero |
+|---|---|
+| `ON DELETE CASCADE` | Se borran también |
+| `ON DELETE SET NULL` | Se quedan con `aventurero_id = NULL` (como las misiones; la columna no puede ser `NOT NULL`) |
+| sin nada / `RESTRICT` | No deja borrar al aventurero mientras tenga objetos (da error) |
+
+### Paso 2 – Crear la tabla desde Java (ConexionBD)
+
+```java
+// ConexionBD – nueva constante, debajo de SQL_CREAR_MISION
+    private static final String SQL_CREAR_OBJETO =
+            "CREATE TABLE IF NOT EXISTS objeto ("
+            + " id SERIAL PRIMARY KEY,"
+            + " nombre VARCHAR(100) NOT NULL,"
+            + " valor INT DEFAULT 0 CHECK (valor >= 0),"
+            + " aventurero_id INT NOT NULL,"
+            + " FOREIGN KEY (aventurero_id) REFERENCES aventurero (id) ON DELETE CASCADE"
+            + ")";
+```
+
+```java
+// ConexionBD – en crearTablas(), DESPUÉS de crear aventurero
+    public static void crearTablas() throws SQLException, ClassNotFoundException {
+        try (Statement statement = getConexion().createStatement()) {
+            statement.executeUpdate(SQL_CREAR_AVENTURERO);
+            statement.executeUpdate(SQL_CREAR_MISION);
+            statement.executeUpdate(SQL_CREAR_OBJETO);
+        }
+    }
+```
+
+El orden importa: `objeto` tiene una clave foránea hacia `aventurero`, así que `aventurero` tiene que existir antes.
+
+**Ojo:** `IF NOT EXISTS` no modifica una tabla que ya existe. Si te equivocas en el `CREATE` y ya se ha creado, bórrala en DBeaver (`DROP TABLE objeto;`) y vuelve a ejecutar el programa.
+
+### Paso 3 – El modelo (Objeto.java, archivo nuevo)
+
+Copia `Mision.java`, cambia el nombre de la clase y los atributos. Aquí `aventureroId` es `int` y no `Integer`, porque la columna es `NOT NULL`.
+
+```java
+// Objeto.java (archivo nuevo)
+package gremiojdbc;
+
+/**
+ * Representa una fila de la tabla OBJETO.
+ */
+public class Objeto {
+
+    private int id;
+    private String nombre;
+    private int valor;
+    private int aventureroId;
+
+    // Solo se rellena en el listado con JOIN; no es una columna de la tabla
+    private String nombreAventurero;
+
+    // Constructor vacío (se usa al leer de la BBDD)
+    public Objeto() {
+    }
+
+    // Constructor para crear un objeto nuevo (el id lo genera la BBDD)
+    public Objeto(String nombre, int valor, int aventureroId) {
+        this.nombre = nombre;
+        this.valor = valor;
+        this.aventureroId = aventureroId;
+    }
+
+    // Getters y Setters
+    public int getId() { return id; }
+    public void setId(int id) { this.id = id; }
+
+    public String getNombre() { return nombre; }
+    public void setNombre(String nombre) { this.nombre = nombre; }
+
+    public int getValor() { return valor; }
+    public void setValor(int valor) { this.valor = valor; }
+
+    public int getAventureroId() { return aventureroId; }
+    public void setAventureroId(int aventureroId) { this.aventureroId = aventureroId; }
+
+    public String getNombreAventurero() { return nombreAventurero; }
+    public void setNombreAventurero(String nombreAventurero) { this.nombreAventurero = nombreAventurero; }
+
+    @Override
+    public String toString() {
+        return String.format("[%d] %-25s Valor: %-5d Aventurero: %d",
+                id, nombre, valor, aventureroId);
+    }
+}
+```
+
+### Paso 4 – El DAO (ObjetoDAO.java, archivo nuevo)
+
+Copia `MisionDAO.java`, borra lo que no sirva (el `enum` y `completar()`) y cambia tabla, columnas y tipo.
+
+```java
+// ObjetoDAO.java (archivo nuevo)
+package gremiojdbc;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
+
+/**
+ * Operaciones SQL sobre la tabla OBJETO.
+ */
+public class ObjetoDAO {
+
+    private final Connection connection;
+
+    public ObjetoDAO(Connection connection) {
+        this.connection = connection;
+    }
+
+    /**
+     * Inserta un objeto y devuelve el id generado (o -1 si falla).
+     */
+    public int add(Objeto objeto) {
+        String sql = "INSERT INTO objeto (nombre, valor, aventurero_id) VALUES (?, ?, ?) RETURNING id";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, objeto.getNombre());
+            statement.setInt(2, objeto.getValor());
+            statement.setInt(3, objeto.getAventureroId());
+
+            try (ResultSet resultSet = statement.executeQuery()) {
+                if (resultSet.next()) {
+                    int idGenerado = resultSet.getInt("id");
+                    objeto.setId(idGenerado);
+                    return idGenerado;
+                }
+            }
+        } catch (SQLException sqle) {
+            mostrarError(sqle);
+        }
+        return -1;
+    }
+
+    /**
+     * Borra un objeto por id. Devuelve true si se ha borrado alguna fila.
+     */
+    public boolean delete(int id) {
+        String sql = "DELETE FROM objeto WHERE id = ?";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setInt(1, id);
+            return statement.executeUpdate() > 0;
+        } catch (SQLException sqle) {
+            mostrarError(sqle);
+        }
+        return false;
+    }
+
+    /**
+     * Devuelve todos los objetos.
+     */
+    public ArrayList<Objeto> findAll() {
+        String sql = "SELECT * FROM objeto ORDER BY id";
+        ArrayList<Objeto> objetos = new ArrayList<>();
+
+        try (PreparedStatement statement = connection.prepareStatement(sql);
+             ResultSet resultSet = statement.executeQuery()) {
+            while (resultSet.next()) {
+                objetos.add(leerObjeto(resultSet));
+            }
+        } catch (SQLException sqle) {
+            mostrarError(sqle);
+        }
+        return objetos;
+    }
+
+    /**
+     * Devuelve los objetos de un aventurero.
+     */
+    public ArrayList<Objeto> findByAventurero(int aventureroId) {
+        String sql = "SELECT * FROM objeto WHERE aventurero_id = ? ORDER BY id";
+        ArrayList<Objeto> objetos = new ArrayList<>();
+
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setInt(1, aventureroId);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                while (resultSet.next()) {
+                    objetos.add(leerObjeto(resultSet));
+                }
+            }
+        } catch (SQLException sqle) {
+            mostrarError(sqle);
+        }
+        return objetos;
+    }
+
+    /**
+     * Valor total del inventario de un aventurero (SUM).
+     */
+    public int valorTotal(int aventureroId) {
+        String sql = "SELECT COALESCE(SUM(valor), 0) FROM objeto WHERE aventurero_id = ?";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setInt(1, aventureroId);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                if (resultSet.next()) {
+                    return resultSet.getInt(1);
+                }
+            }
+        } catch (SQLException sqle) {
+            mostrarError(sqle);
+        }
+        return 0;
+    }
+
+    /**
+     * Todos los objetos con el nombre de su dueño (JOIN).
+     * Aquí vale INNER JOIN: todos los objetos tienen aventurero (NOT NULL).
+     */
+    public ArrayList<Objeto> findAllConAventurero() {
+        String sql = "SELECT o.*, a.nombre AS nombre_aventurero"
+                + " FROM objeto o"
+                + " JOIN aventurero a ON o.aventurero_id = a.id"
+                + " ORDER BY a.nombre, o.nombre";
+        ArrayList<Objeto> objetos = new ArrayList<>();
+
+        try (PreparedStatement statement = connection.prepareStatement(sql);
+             ResultSet resultSet = statement.executeQuery()) {
+            while (resultSet.next()) {
+                Objeto objeto = leerObjeto(resultSet);
+                objeto.setNombreAventurero(resultSet.getString("nombre_aventurero"));
+                objetos.add(objeto);
+            }
+        } catch (SQLException sqle) {
+            mostrarError(sqle);
+        }
+        return objetos;
+    }
+
+    // Convierte la fila actual del ResultSet en un objeto Objeto
+    private Objeto leerObjeto(ResultSet resultSet) throws SQLException {
+        Objeto objeto = new Objeto();
+        objeto.setId(resultSet.getInt("id"));
+        objeto.setNombre(resultSet.getString("nombre"));
+        objeto.setValor(resultSet.getInt("valor"));
+        objeto.setAventureroId(resultSet.getInt("aventurero_id"));
+        return objeto;
+    }
+
+    private void mostrarError(SQLException sqle) {
+        System.out.println("Error en la base de datos: " + sqle.getMessage());
+    }
+}
+```
+
+### Paso 5 – Main
+
+**a) Atributo y creación del DAO** (igual que los otros dos):
+
+```java
+// Main – atributos, debajo de "private static MisionDAO misionDAO;"
+    private static ObjetoDAO objetoDAO;
+```
+
+```java
+// Main – dentro de main(), debajo de "misionDAO = new MisionDAO(conexion);"
+            objetoDAO = new ObjetoDAO(conexion);
+```
+
+**b) Menú y switch:**
+
+```java
+// Main – en mostrarMenu(), antes de "0. Salir"
+        System.out.println("9. Registrar un objeto");
+        System.out.println("10. Ver los objetos de un aventurero");
+        System.out.println("11. Eliminar un objeto");
+        System.out.println("12. Inventario completo del gremio");
+
+// Main – en el switch, antes de "case 0"
+                    case 9 -> registrarObjeto();
+                    case 10 -> listarObjetosDeAventurero();
+                    case 11 -> eliminarObjeto();
+                    case 12 -> listarInventarioCompleto();
+```
+
+**c) Métodos nuevos** (antes de `// ---------- Lectura de teclado`):
+
+```java
+// Main
+    private static void registrarObjeto() {
+        String nombre = leerTexto("Nombre del objeto: ");
+        int valor = leerEnteroMinimo("Valor (monedas de oro): ", 0);
+
+        listarAventureros();
+        int aventureroId = leerEntero("Id del aventurero dueño: ");
+        if (aventureroDAO.findById(aventureroId) == null) {
+            System.out.println("No existe ningún aventurero con id " + aventureroId);
+            return;
+        }
+
+        int id = objetoDAO.add(new Objeto(nombre, valor, aventureroId));
+        if (id != -1) {
+            System.out.println("Objeto registrado con id " + id);
+        }
+    }
+
+    private static void listarObjetosDeAventurero() {
+        listarAventureros();
+        int aventureroId = leerEntero("Id del aventurero: ");
+
+        Aventurero aventurero = aventureroDAO.findById(aventureroId);
+        if (aventurero == null) {
+            System.out.println("No existe ningún aventurero con id " + aventureroId);
+            return;
+        }
+
+        ArrayList<Objeto> objetos = objetoDAO.findByAventurero(aventureroId);
+        System.out.println("--- Inventario de " + aventurero.getNombre() + " ---");
+        if (objetos.isEmpty()) {
+            System.out.println("No tiene objetos.");
+        }
+        for (Objeto objeto : objetos) {
+            System.out.println(objeto);
+        }
+        System.out.println("Valor total: " + objetoDAO.valorTotal(aventureroId) + " monedas de oro");
+    }
+
+    private static void eliminarObjeto() {
+        ArrayList<Objeto> objetos = objetoDAO.findAll();
+        for (Objeto objeto : objetos) {
+            System.out.println(objeto);
+        }
+        int id = leerEntero("Id del objeto a eliminar: ");
+
+        if (objetoDAO.delete(id)) {
+            System.out.println("Objeto eliminado.");
+        } else {
+            System.out.println("No existe ningún objeto con id " + id);
+        }
+    }
+
+    private static void listarInventarioCompleto() {
+        ArrayList<Objeto> objetos = objetoDAO.findAllConAventurero();
+        System.out.println("--- Inventario del gremio ---");
+        if (objetos.isEmpty()) {
+            System.out.println("No hay objetos.");
+        }
+        for (Objeto objeto : objetos) {
+            System.out.printf("%-22s %-25s Valor: %d%n",
+                    objeto.getNombreAventurero(), objeto.getNombre(), objeto.getValor());
+        }
+    }
+```
+
+### Paso 6 – Probar
+
+1. Ejecutar el programa: la tabla se crea sola (compruébalo en DBeaver con `SELECT * FROM objeto;`).
+2. Registrar un objeto a un aventurero que existe y a uno que no existe (id 99).
+3. Ver los objetos de un aventurero y el valor total.
+4. Eliminar un aventurero (opción 3) y comprobar que sus objetos han desaparecido (`CASCADE`), mientras que sus misiones siguen ahí sin asignar (`SET NULL`).
+
+### Variante: añadir una columna a una tabla que ya existe
+
+Si en vez de una tabla te piden un campo nuevo (por ejemplo, `oro` en `aventurero`), `CREATE TABLE IF NOT EXISTS` no sirve porque la tabla ya existe. Se usa `ALTER TABLE`:
+
+```java
+// ConexionBD – nueva constante y una línea más en crearTablas(), después de SQL_CREAR_AVENTURERO
+    private static final String SQL_ADD_ORO =
+            "ALTER TABLE aventurero ADD COLUMN IF NOT EXISTS oro INT DEFAULT 0";
+
+            statement.executeUpdate(SQL_ADD_ORO);
+```
+
+Y después: atributo `oro` + getter/setter en `Aventurero.java`, `aventurero.setOro(resultSet.getInt("oro"));` en `leerAventurero()`, añadirlo al `toString()` y, si se pide al registrar, al `INSERT` de `add()` (un `?` más).
 
 ---
 
